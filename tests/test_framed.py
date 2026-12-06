@@ -566,3 +566,118 @@ async def test_recap_posts_once_after_the_day_is_read():
     embed = channel.send.call_args.kwargs["embed"]
     assert f"#{puzzle_for_date(latest)}" in embed.title and "Nick" in embed.description
     assert embed.url == "https://framed.wtf"
+
+
+# --- Corrections: after-midnight shares, remarks over AI reads ---
+
+@pytest.mark.asyncio
+async def test_after_midnight_share_is_credited_to_the_previous_day():
+    store = FakeStore(config(SEP15))
+    history = FakeHistory([
+        msg(SEP15, 20, "amy", "5"),                                   # amy's first post
+        msg(SEP16, 1, "amy", share(1649, "🟥 🟩 ⬛ ⬛ ⬛ ⬛")),          # yesterday's, after midnight
+        msg(SEP16, 1, "bob", share(1649, "🟩 ⬛ ⬛ ⬛ ⬛ ⬛")),
+        msg(SEP16, 2, "cat", share(1648, "🟩 ⬛ ⬛ ⬛ ⬛ ⬛")),          # two days old: stale
+        msg(SEP16, 9, "amy", share(1650, "🟩 ⬛ ⬛ ⬛ ⬛ ⬛")),
+    ])
+    await sync_guild(store, GUILD, history, None, now=now_after(SEP16))
+
+    assert {u: r["score"] for u, r in store.days["2026-09-15"].items()} == {"id-amy": 2, "id-bob": 1}
+    assert store.days["2026-09-15"]["id-amy"]["source"] == "share"
+    assert {u: r["score"] for u, r in store.days["2026-09-16"].items()} == {"id-amy": 1}
+
+
+@pytest.mark.asyncio
+async def test_after_midnight_share_updates_a_day_that_was_already_saved():
+    store = FakeStore(config(SEP15))
+    store.days["2026-09-15"] = {"id-amy": {
+        "score": 5, "message_id": "1", "source": "number",
+        "posted_at": datetime(2026, 9, 15, 20, tzinfo=PT).astimezone(timezone.utc).isoformat()}}
+    store.synced["2026-09-15"] = {"synced_at": "x", "players": 1, "llm_failed": False, "attempts": 0}
+    history = FakeHistory([msg(SEP16, 1, "amy", share(1649, "🟥 🟩 ⬛ ⬛ ⬛ ⬛"))])
+
+    report = await sync_guild(store, GUILD, history, None, now=now_after(SEP16))
+
+    assert report.synced_days == [SEP16]
+    assert store.days["2026-09-15"]["id-amy"]["score"] == 2
+    assert store.synced["2026-09-15"]["synced_at"] == "x"   # meta kept
+    assert 0 not in [r["score"] for r in store.days["2026-09-16"].values()]
+
+    # Re-reading the earlier day alone keeps the credited share.
+    await prepare_backfill(store, GUILD, SEP15, SEP15)
+    await sync_guild(store, GUILD, FakeHistory([msg(SEP15, 20, "amy", "5")]), None,
+                     now=now_after(SEP16))
+    assert store.days["2026-09-15"]["id-amy"]["score"] == 2
+
+
+@pytest.mark.asyncio
+async def test_after_midnight_share_before_tracking_started_is_ignored():
+    store = FakeStore(config(SEP16))
+    history = FakeHistory([msg(SEP16, 1, "amy", share(1649, "🟩 ⬛ ⬛ ⬛ ⬛ ⬛"))])
+    await sync_guild(store, GUILD, history, None, now=now_after(SEP16))
+    assert "2026-09-15" not in store.days
+
+
+@pytest.mark.asyncio
+async def test_a_remark_does_not_overwrite_an_ai_read_result():
+    store = FakeStore(config(SEP16))
+    history = FakeHistory([
+        msg(SEP16, 9, "dan", "got it on the last frame"),   # LLM reads 6
+        msg(SEP16, 10, "dan", "F"),                         # sympathy for someone else
+        msg(SEP16, 11, "eve", "nailed it on 2"),            # LLM reads 2
+        msg(SEP16, 12, "eve", "4"),                         # a real score replaces it
+    ])
+    llm = AsyncMock(return_value='{"results": [{"index": 0, "score": 6}, {"index": 2, "score": 2}]}')
+    await sync_guild(store, GUILD, history, llm, now=now_after(SEP16))
+    day = store.days["2026-09-16"]
+    assert day["id-dan"]["score"] == 6 and day["id-dan"]["source"] == "llm"
+    assert day["id-eve"]["score"] == 4
+
+
+# --- Fix permissions and day annotations ---
+
+def test_resolve_fix_target():
+    resolve = stats_service.resolve_fix_target
+    assert resolve("1", False) == ("1", None)                     # self by default
+    assert resolve("1", False, player_id="1") == ("1", None)      # naming yourself is fine
+    assert resolve("1", False, user_id_text="1") == ("1", None)
+    uid, why = resolve("1", False, player_id="2")
+    assert uid is None and "only fix your own" in why
+    uid, why = resolve("1", False, user_id_text="2")
+    assert uid is None and "only fix your own" in why
+    assert resolve("1", True, player_id="2") == ("2", None)
+    assert resolve("1", True, user_id_text=" 2 ") == ("2", None)  # admin, ID of someone who left
+    assert resolve("1", True, user_id_text="abc")[0] is None
+    assert resolve("1", True, player_id="2", user_id_text="3")[0] is None
+
+
+def test_fix_announcement_names_only():
+    f = stats_service.fix_announcement
+    assert f("Amy", "Amy", True, 1650, 3, False) == "✏️ Amy set their result to 3 for Framed #1650"
+    assert f("Zed", "Bob", False, 1650, FAIL, False) == "✏️ Zed set Bob's result to X for Framed #1650"
+    assert "removed their fix" in f("Amy", "Amy", True, 1650, None, True)
+    assert "a miss" in f("Amy", "Amy", True, 1650, None, False)
+
+
+@pytest.mark.asyncio
+async def test_day_view_tags_ai_reads_and_fixes():
+    store = FakeStore(config(SEP15))
+    store.days["2026-09-15"] = {
+        "id-a": {"score": 3, "source": "share"},
+        "id-b": {"score": 2, "source": "llm"},
+        "id-c": {"score": 4, "source": "number"},
+        "id-d": {"score": 5, "source": "number"},
+    }
+    store.synced["2026-09-15"] = {"llm_failed": False}
+    store.players = {"id-a": "amy", "id-b": "bob", "id-c": "cat", "id-d": "dan"}
+    store.overrides = {"2026-09-15:id-c": {"score": 1}, "2026-09-15:id-d": {"score": None}}
+    data = await stats_service.load(store, GUILD, now=now_after(SEP15))
+
+    _, plain = stats_service.format_day(data, SEP15)
+    assert "AI-read" not in plain and "✏️" not in plain       # recap/agent output unchanged
+    _, body = stats_service.format_day(data, SEP15, annotate=True)
+    lines = {name: line for name in ("amy", "bob", "cat", "dan") for line in body.split("\n") if name in line}
+    assert "share" in lines["amy"]
+    assert "AI-read" in lines["bob"]
+    assert "✏️" in lines["cat"] and "number" not in lines["cat"]
+    assert "dan" not in body      # removed by a fix

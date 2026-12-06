@@ -12,7 +12,7 @@ from discord import app_commands
 from discord.ext import commands
 
 from bot.app.framed_runtime import (
-    EMBED_COLOR, add_warning, run_sync, start_backfill,
+    EMBED_COLOR, add_warning, resolve_channel, run_sync, start_backfill,
 )
 from bot.app.redis.exceptions import LockAcquisitionError
 from bot.app.redis.framed_store import FramedRedisStore
@@ -42,7 +42,7 @@ PERIOD_CHOICES = [
 
 SCORE_CHOICES = [app_commands.Choice(name=str(n), value=str(n)) for n in range(1, 7)] + [
     app_commands.Choice(name="X (missed)", value="X"),
-    app_commands.Choice(name="Didn't play (remove result)", value="remove"),
+    app_commands.Choice(name="No result (counts as a miss)", value="remove"),
     app_commands.Choice(name="Undo my fix (use what was posted)", value="undo"),
 ]
 
@@ -236,22 +236,33 @@ class FramedCog(commands.Cog):
         await interaction.followup.send(
             "Backfill started. Progress is posted in this channel.", ephemeral=True)
 
-    @framed.command(name="fix", description="Correct someone's Framed result for a day (Admin)")
+    @framed.command(name="fix", description="Correct a Framed result for a day (yours; admins can fix anyone's)")
     @app_commands.describe(
-        player="Whose result to fix",
         score="The right result",
+        player="Whose result to fix (default: you; fixing others needs admin)",
         day="Puzzle number or date YYYY-MM-DD (default: yesterday)",
+        player_id="Admin only: Discord user ID, for someone who left the server",
     )
     @app_commands.choices(score=SCORE_CHOICES)
-    @app_commands.checks.has_permissions(administrator=True)
     async def fix(
         self,
         interaction: discord.Interaction,
-        player: discord.Member,
         score: app_commands.Choice[str],
+        player: Optional[discord.Member] = None,
         day: Optional[str] = None,
+        player_id: Optional[str] = None,
     ) -> None:
         await interaction.response.defer(ephemeral=True)
+        perms = getattr(interaction.user, "guild_permissions", None)
+        uid, problem = stats_service.resolve_fix_target(
+            str(interaction.user.id),
+            bool(perms and perms.administrator),
+            str(player.id) if player else None,
+            player_id,
+        )
+        if uid is None:
+            await interaction.followup.send(problem, ephemeral=True)
+            return
         store = FramedRedisStore()
         guild_id = guild_id_to_str(interaction.guild_id)
         data = await self._load(interaction)
@@ -261,8 +272,16 @@ class FramedCog(commands.Cog):
         if target is None:
             await interaction.followup.send("Give a puzzle number like 1650 or a date like 2026-09-16.", ephemeral=True)
             return
-        uid = str(player.id)
-        if score.value == "undo":
+        own = uid == str(interaction.user.id)
+        if player is not None and player.id == int(uid):
+            name = player.display_name
+        elif own:
+            name = interaction.user.display_name
+        else:
+            name = data.names.get(uid) or uid
+        undo = score.value == "undo"
+        value: Optional[int] = None
+        if undo:
             removed = await store.delete_override(guild_id, target.isoformat(), uid)
             text = "Removed the fix." if removed else "There was no fix to undo."
         else:
@@ -272,14 +291,37 @@ class FramedCog(commands.Cog):
                 "by": str(interaction.user.id),
                 "at": datetime.now(timezone.utc).isoformat(),
             })
-            await store.set_players(guild_id, {uid: player.display_name})
+            if player is not None or own:
+                await store.set_players(guild_id, {uid: name})
             text = (
-                f"Removed {player.display_name}'s result"
+                f"Removed {name}'s result (counts as a miss)"
                 if value is None else
-                f"Set {player.display_name} to {stats_service.points_label(value)}"
+                f"Set {name} to {stats_service.points_label(value)}"
             )
+        puzzle = puzzle_for_date(target)
         await interaction.followup.send(
-            f"{text} for Framed #{puzzle_for_date(target)} ({target.isoformat()}).", ephemeral=True)
+            f"{text} for Framed #{puzzle} ({target.isoformat()}).", ephemeral=True)
+        if undo and not removed:
+            return
+        await self._announce_fix(
+            interaction, data.config,
+            stats_service.fix_announcement(
+                interaction.user.display_name, name, own, puzzle, value, undo),
+        )
+
+    async def _announce_fix(
+        self, interaction: discord.Interaction, config: dict, text: str
+    ) -> None:
+        """Say so publicly in the Framed channel; never fails the command."""
+        try:
+            try:
+                channel = await resolve_channel(self.bot, int(config["channel_id"]))
+            except Exception:
+                channel = interaction.channel
+            if isinstance(channel, discord.abc.Messageable):
+                await channel.send(text, allowed_mentions=discord.AllowedMentions.none())
+        except Exception as e:
+            logger.warning(f"Couldn't announce /framed fix: {e}")
 
     # --- Stats ---
 
@@ -333,7 +375,7 @@ class FramedCog(commands.Cog):
         if target is None:
             await interaction.followup.send("Give a puzzle number like 1650 or a date like 2026-09-16.", ephemeral=True)
             return
-        title, body = stats_service.format_day(data, target)
+        title, body = stats_service.format_day(data, target, annotate=True)
         embed = discord.Embed(title=f"🎬 {title}", description=body, color=EMBED_COLOR)
         await interaction.followup.send(embed=add_warning(embed, data))
 

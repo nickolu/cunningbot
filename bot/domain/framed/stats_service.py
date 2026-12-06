@@ -35,6 +35,9 @@ class FramedData:
     as_of: date                           # the last finished day that's been read
     pending: List[date] = field(default_factory=list)
     unreadable: List[date] = field(default_factory=list)
+    # How each result was read, for /framed day: date -> user id -> {"source", "fixed"}.
+    # Not used by the stats themselves.
+    details: Dict[date, Dict[str, Dict[str, Any]]] = field(default_factory=dict)
 
     @property
     def group_started(self) -> Optional[date]:
@@ -66,12 +69,14 @@ async def load(store: Any, guild_id: str, now: Optional[datetime] = None) -> Opt
     raw = await store.get_days(guild_id, synced.keys())
 
     scores: Scores = {}
+    details: Dict[date, Dict[str, Dict[str, Any]]] = {}
     for day_str, results in raw.items():
         try:
             day = date.fromisoformat(day_str)
         except ValueError:
             continue
         scores[day] = {uid: int(r.get("score", FAIL)) for uid, r in results.items()}
+        details[day] = {uid: {"source": r.get("source")} for uid, r in results.items()}
 
     for key, override in (await store.get_overrides(guild_id)).items():
         day_str, _, uid = key.partition(":")
@@ -81,8 +86,10 @@ async def load(store: Any, guild_id: str, now: Optional[datetime] = None) -> Opt
             continue
         if override.get("score") is None:
             scores.get(day, {}).pop(uid, None)
+            details.get(day, {}).pop(uid, None)
         else:
             scores.setdefault(day, {})[uid] = int(override["score"])
+            details.setdefault(day, {})[uid] = {"source": "fix", "fixed": True}
 
     unreadable = sorted(
         date.fromisoformat(d) for d, meta in synced.items()
@@ -104,6 +111,7 @@ async def load(store: Any, guild_id: str, now: Optional[datetime] = None) -> Opt
         as_of=as_of,
         pending=pending,
         unreadable=unreadable,
+        details=details,
     )
 
 
@@ -154,8 +162,31 @@ def _day_label(day: date) -> str:
         puzzle_for_date(day), day.strftime("%a %b"), day.day, day.year)
 
 
-def format_day(data: FramedData, day: date) -> Tuple[str, str]:
-    """(title, body) for one day's ranking."""
+SOURCE_TAGS = {
+    "share": "share",
+    "number": "number",
+    "word": "word",
+    "shorthand": "miss",
+    "llm": "AI-read",
+}
+
+
+def source_note(detail: Optional[Dict[str, Any]]) -> str:
+    """Short note on how a result was read, e.g. ' · ✏️ fixed' or ' · AI-read'."""
+    if not detail:
+        return ""
+    if detail.get("fixed"):
+        return " · ✏️ fixed"
+    tag = SOURCE_TAGS.get(detail.get("source") or "")
+    return " · %s" % tag if tag else ""
+
+
+def format_day(data: FramedData, day: date, annotate: bool = False) -> Tuple[str, str]:
+    """(title, body) for one day's ranking.
+
+    With `annotate`, each line says how the result was read (share, AI-read,
+    ...) and marks fixed results with ✏️.
+    """
     title = _day_label(day)
     day_scores = data.scores.get(day, {})
     if not day_scores:
@@ -166,12 +197,14 @@ def format_day(data: FramedData, day: date) -> Tuple[str, str]:
         return title, "Nobody posted a result."
     medals = {1: "🥇", 2: "🥈", 3: "🥉"}
     lines = []
+    details = data.details.get(day, {})
     for entry in daily_ranking(day_scores):
         badge = medals.get(entry.rank, "") if entry.score != FAIL else "💀"
-        lines.append("%s **%d.** %s — %s/6 · %d pt%s" % (
+        lines.append("%s **%d.** %s — %s/6 · %d pt%s%s" % (
             badge, entry.rank, data.name(entry.user_id),
             format_score(entry.score), entry.points,
             "" if entry.points == 1 else "s",
+            source_note(details.get(entry.user_id)) if annotate else "",
         ))
     return title, "\n".join(line.strip() for line in lines)
 
@@ -295,6 +328,46 @@ def sync_warning(data: FramedData, now: Optional[datetime] = None) -> Optional[s
                 len(data.unreadable), "" if len(data.unreadable) == 1 else "s")
         )
     return "⚠️ " + "; ".join(notes) if notes else None
+
+
+def resolve_fix_target(
+    invoker_id: str,
+    is_admin: bool,
+    player_id: Optional[str] = None,
+    user_id_text: Optional[str] = None,
+) -> Tuple[Optional[str], Optional[str]]:
+    """(user id to fix, None) or (None, why not) for a /framed fix request.
+
+    Anyone may fix their own result (neither argument given, or naming
+    themselves). Fixing another player, including by raw Discord id for
+    someone who left the server, needs an administrator. Giving both a player
+    and an id is ambiguous.
+    """
+    text = (user_id_text or "").strip()
+    if player_id and text:
+        return None, "Give either a player or a player_id, not both."
+    if text:
+        if not text.isdigit():
+            return None, "player_id must be a Discord user ID (digits only)."
+        target = text
+    else:
+        target = player_id or invoker_id
+    if target != invoker_id and not is_admin:
+        return None, "You can only fix your own result. Fixing someone else's needs an administrator."
+    return target, None
+
+
+def fix_announcement(
+    fixer: str, player: str, own: bool, puzzle: int, value: Optional[int], undo: bool
+) -> str:
+    """The public line posted after a fix. Names only, so nobody is pinged."""
+    who = "their" if own else "%s's" % player
+    if undo:
+        return "✏️ %s removed %s fix for Framed #%d" % (fixer, who, puzzle)
+    if value is None:
+        return "✏️ %s set %s result to no result (a miss) for Framed #%d" % (fixer, who, puzzle)
+    return "✏️ %s set %s result to %s for Framed #%d" % (
+        fixer, who, "X" if value == FAIL else str(value), puzzle)
 
 
 def points_label(score: int) -> str:
