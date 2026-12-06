@@ -43,6 +43,9 @@ MAX_LLM_TEXT = 300
 
 # Sources that state a score outright, rather than being read out of chatter.
 EXPLICIT = ("share", "number", "word")
+# Results a passing remark must not replace: stated outright, or read by the
+# LLM from the player's own message.
+PROTECTED = EXPLICIT + ("llm",)
 
 
 def _is_a_remark(parsed: ParsedResult) -> bool:
@@ -77,6 +80,54 @@ class SyncReport:
         return bool(self.synced_days)
 
 
+def late_shares(
+    day: date, messages: List[ChatMessage]
+) -> Dict[str, Tuple[ChatMessage, ParsedResult]]:
+    """Shares in `day`'s messages for the *previous* day's puzzle, by author.
+
+    Framed's puzzle changes at the player's own midnight, so someone a few
+    time zones behind posts yesterday's share after our midnight. Only the
+    immediately previous puzzle counts; older ones are archive plays or stale
+    reposts. The author's last such share wins.
+    """
+    previous = puzzle_for_date(day) - 1
+    found: Dict[str, Tuple[ChatMessage, ParsedResult]] = {}
+    for msg in sorted(messages, key=lambda m: m.created_at):
+        if msg.is_bot or not msg.content.strip():
+            continue
+        share = parse_share(msg.content)
+        if share is not None and share.puzzle == previous:
+            found[msg.author_id] = (msg, share)
+    return found
+
+
+def _posted(record: Dict[str, Any]) -> str:
+    return str(record.get("posted_at") or "")
+
+
+def merge_late(
+    existing: Dict[str, Dict[str, Any]],
+    late: Dict[str, Tuple[ChatMessage, ParsedResult]],
+) -> Tuple[Dict[str, Dict[str, Any]], Dict[str, str]]:
+    """`existing` with late shares applied where they're newer. Also the names added."""
+    merged = dict(existing)
+    names: Dict[str, str] = {}
+    for uid, (msg, parsed) in late.items():
+        record = {
+            "score": parsed.score,
+            "message_id": str(msg.id),
+            "posted_at": msg.created_at.astimezone(timezone.utc).isoformat(),
+            "source": parsed.source,
+        }
+        old = merged.get(uid)
+        if old is None or (
+            _posted(old) < _posted(record) and old.get("message_id") != record["message_id"]
+        ):
+            merged[uid] = record
+            names[uid] = msg.author_name
+    return merged, names
+
+
 def pending_days(
     config: Dict[str, Any], synced: Dict[str, Dict[str, Any]], now: datetime
 ) -> List[date]:
@@ -109,7 +160,9 @@ async def read_day(
         share = parse_share(msg.content)
         if share is not None:
             if share.puzzle != puzzle:
-                # An old puzzle from the archive, or a day late: doesn't count.
+                # An old puzzle from the archive, or a stale repost: doesn't
+                # count here. (A share for the previous day's puzzle posted
+                # just after midnight is credited to that day by sync_guild.)
                 continue
             readings.append((msg, share))
             continue
@@ -149,10 +202,11 @@ async def read_day(
         if parsed is None:
             continue
         posted = results.get(msg.author_id)
-        if posted is not None and _is_a_remark(parsed) and posted["source"] in EXPLICIT:
+        if posted is not None and _is_a_remark(parsed) and posted["source"] in PROTECTED:
             # "F" after posting a score is sympathy for someone else's miss,
             # and "picked wrong on 3" is talk about a round already reported.
             # Only another real score, or an explicit correction, replaces one.
+            # That includes a score the LLM read out of the player's message.
             continue
         results[msg.author_id] = {
             "score": parsed.score,
@@ -195,19 +249,43 @@ async def sync_guild(
     async def finish(day: date, messages: List[ChatMessage]) -> None:
         results, names, llm_failed = await read_day(day, messages, tz, llm)
         previous = synced.get(day.isoformat()) or {}
+        # Re-reading a day (retry or backfill, which leaves the old results in
+        # place until they're replaced): keep shares credited to it from the
+        # next morning's messages, which aren't in this read.
+        saved = (await store.get_days(guild_id, [day.isoformat()])).get(day.isoformat(), {})
+        cutoff = day_end(day, tz).astimezone(timezone.utc).isoformat()
+        for uid, record in saved.items():
+            if _posted(record) >= cutoff and _posted(results.get(uid, {})) < _posted(record):
+                results[uid] = record
         attempts = int(previous.get("attempts") or 0) + 1 if llm_failed else 0
-        await store.save_day(guild_id, day.isoformat(), results, {
+        meta = {
             "synced_at": datetime.now(timezone.utc).isoformat(),
             "players": len(results),
             "llm_failed": llm_failed,
             "attempts": attempts,
-        })
+        }
+        await store.save_day(guild_id, day.isoformat(), results, meta)
         await store.set_players(guild_id, names)
+        synced[day.isoformat()] = meta
+        await credit_previous_day(day, messages)
         report.synced_days.append(day)
         if llm_failed:
             report.llm_failed_days.append(day)
         if progress is not None:
             await progress(day, len(results))
+
+    async def credit_previous_day(day: date, messages: List[ChatMessage]) -> None:
+        """Credit shares for yesterday's puzzle, posted after midnight, to yesterday."""
+        before = (day - timedelta(days=1)).isoformat()
+        late = late_shares(day, messages)
+        if before not in synced or not late:
+            return  # yesterday isn't tracked here, or nothing is late
+        saved = (await store.get_days(guild_id, [before])).get(before, {})
+        merged, added = merge_late(saved, late)
+        if added:
+            meta = {**synced[before], "players": len(merged)}
+            await store.save_day(guild_id, before, merged, meta)
+            await store.set_players(guild_id, added)
 
     async def finish_before(limit: date) -> None:
         nonlocal index

@@ -209,7 +209,8 @@ HELP_PAGES = [
             "`/framed day [puzzle or date]` — one day's ranking\n"
             "`/framed h2h player [other]` — head-to-head record\n"
             "`/framed status` · `/framed sync` — check for or catch up on missed days\n"
-            "Admin: `/framed register` · `unregister` · `backfill [start] [end]` · `fix`"
+            "`/framed fix score [day]` — correct your own result (admins can pass `player` or `player_id`)\n"
+            "Admin: `/framed register` · `unregister` · `backfill [start] [end]`"
         ),
         inline=False,
     ).add_field(
