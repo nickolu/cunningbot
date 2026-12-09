@@ -58,5 +58,5 @@ python-dotenv==1.1.0
 openai-agents==0.0.16
 aiofiles==24.1.0
 Pillow>=9.0.0 # For image manipulation and validation
-google-genai>=0.1.0 # For Google Gemini image generation (newer SDK)
+google-genai>=3.8.0 # For Google Gemini image generation; >=3.8.0 has client.interactions (Nano Banana 3)
 redis[hiredis]>=5.0.0 # Redis client with high-performance parser for state management

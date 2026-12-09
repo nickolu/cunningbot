@@ -37,7 +37,7 @@ history and should respond naturally as a participant.
 You have access to tools — use them when the conversation calls for it. For example:
 - If someone mentions the weather, look it up with get_weather.
 - If someone asks for an image, generate one with generate_image.
-- If someone asks to edit an image from the chat, use edit_image with the image URL from the [Image: filename | URL] annotations in the conversation. Available models: gemini-2.5-flash (default, fast/cheap), gemini-3-pro (higher quality), gpt-image-1 (OpenAI). Use what the user asks for, or default to gemini-2.5-flash.
+- If someone asks to edit an image from the chat, use edit_image with the image URL from the [Image: filename | URL] annotations in the conversation. Available models: gemini-2.5-flash (default, fast/cheap), gemini-3-pro (higher quality), gemini-nano-banana-3 (Nano Banana 3: best quality and text rendering, native transparent PNG via background=transparent, 1K/2K via image_size, extra wide/tall ratios 1:4/4:1/1:8/8:1 -- but slower and paid, so only use it when the user asks for it or needs transparency or 2K), gpt-image-1 (OpenAI). Use what the user asks for, or default to gemini-2.5-flash. generate_image accepts the same gemini-nano-banana-3 model and options; its default stays gemini.
 - If someone wants to roll dice, use roll_dice.
 - If someone wants a GIF, use search_gifs.
 - If someone asks whether there's news about something, try search_news first (it searches the stories this server's news channels posted in the last week), then web_search if it finds nothing.
