@@ -164,8 +164,8 @@ async def test_publish_page_allows_hosted_urls():
 
 
 @pytest.mark.asyncio
-async def test_generate_image_returns_a_usable_url_not_an_attachment_scheme():
-    """The original bug: no URL in the result, so the model invented one."""
+async def test_generate_image_does_not_return_cdn_url():
+    """#72: returning the CDN URL made the model paste it, so Discord showed the image twice."""
     from bot.domain.agent.agent_tools import _send_image_and_describe
 
     class Msg:
@@ -177,9 +177,10 @@ async def test_generate_image_returns_a_usable_url_not_an_attachment_scheme():
             return Msg()
 
     out = await _send_image_and_describe(Chan(), b"png", "f.png", "Image generated.")
-    assert "https://cdn.discordapp.com/a/b.png" in out
-    assert "attachment://" not in out
-    assert "do NOT put this on a page" in out
+    assert "cdn.discordapp.com" not in out
+    assert "already posted" in out
+    assert "Do NOT paste a link" in out
+    assert "host=true" in out  # tells the model how to get a real URL instead of inventing one
 
 
 @pytest.mark.asyncio
@@ -202,3 +203,5 @@ async def test_generate_image_with_host_returns_permanent_url():
 
     assert "blob.vercel-storage.com" in out
     assert "safe to put on a page" in out
+    assert "cdn.discordapp.com" not in out
+    assert "do NOT paste it in chat" in out

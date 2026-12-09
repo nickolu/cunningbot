@@ -219,6 +219,37 @@ class TestSuggestionStore:
 # --- posting a reply -----------------------------------------------------
 
 
+class TestSuppressAttachmentUnfurls:
+    CDN = "https://cdn.discordapp.com/attachments/1/2/agent_image_ab.png?ex=1&is=2&hm=3"
+    MEDIA = "https://media.discordapp.net/attachments/1/2/x.png"
+
+    def test_wraps_bare_urls_and_keeps_trailing_punctuation_outside(self) -> None:
+        from bot.app.suggested_replies import suppress_attachment_unfurls
+
+        out = suppress_attachment_unfurls(f"here: {self.CDN}. and {self.MEDIA}")
+        assert out == f"here: <{self.CDN}>. and <{self.MEDIA}>"
+
+    def test_leaves_wrapped_and_other_urls_alone(self) -> None:
+        from bot.app.suggested_replies import suppress_attachment_unfurls
+
+        text = f"<{self.CDN}> and https://example.com/a.png"
+        assert suppress_attachment_unfurls(text) == text
+
+    def test_markdown_link_target_is_wrapped(self) -> None:
+        from bot.app.suggested_replies import suppress_attachment_unfurls
+
+        assert suppress_attachment_unfurls(f"[img]({self.MEDIA})") == f"[img](<{self.MEDIA}>)"
+
+    @pytest.mark.asyncio
+    async def test_send_agent_reply_wraps_attachment_urls(self) -> None:
+        redis = FakeRedis()
+        channel = make_channel()
+        with patch.object(suggested_replies, "SuggestionRedisStore", lambda: make_store(redis)):
+            await send_agent_reply(channel, GUILD, f"Done! {self.MEDIA}", [])
+
+        channel.send.assert_awaited_once_with(f"Done! <{self.MEDIA}>")
+
+
 class TestSendAgentReply:
     @pytest.mark.asyncio
     async def test_buttons_go_on_the_last_chunk_and_are_recorded(self) -> None:
