@@ -14,10 +14,18 @@ from google import genai
 from google.genai import types
 
 from bot.app.utils.logger import get_logger
+from bot.api.google.interactions_image import (
+    MAX_REFERENCE_IMAGES,
+    check_aspect_ratio,
+    is_nano_banana_3,
+    run_interaction_image,
+    sniff_mime,
+)
 
 logger = get_logger()
 
-PermittedImageAspectRatioType = Literal['1:1', '2:3', '3:2', '3:4', '4:3', '4:5', '5:4', '9:16', '16:9', '21:9']
+PermittedImageAspectRatioType = Literal['1:1', '2:3', '3:2', '3:4', '4:3', '4:5', '5:4', '9:16', '16:9', '21:9', '1:4', '4:1', '1:8', '8:1']
+# '1:4', '4:1', '1:8', '8:1' are Nano Banana 3 only; other models reject them in edit_image.
 
 # Mapping from OpenAI-style size formats to Gemini aspect ratios
 SIZE_TO_ASPECT_RATIO = {
@@ -54,6 +62,9 @@ class GeminiImageEditClient:
         n: int = 1,
         size: str = "1024x1024",
         aspect_ratio: Optional[PermittedImageAspectRatioType] = None,
+        model: Optional[str] = None,
+        image_size: Optional[str] = None,
+        background: Optional[str] = None,
         **kwargs  # Accept but ignore OpenAI-specific params like quality, background
     ) -> Tuple[Optional[List[bytes]], str]:
         """
@@ -66,6 +77,11 @@ class GeminiImageEditClient:
             n: The number of images to generate (Note: Gemini generates one at a time).
             size: OpenAI-style size string (will be converted to aspect ratio).
             aspect_ratio: Direct Gemini aspect ratio specification (overrides size).
+            model: Optional Gemini model ID to use for this call instead of the
+                   client's default model (so callers can honour a user-selected model).
+            image_size: Nano Banana 3 only: "1K" or "2K". Ignored on other models.
+            background: Nano Banana 3 only: "auto", "transparent" or "opaque" (transparent
+                forces PNG). Ignored on other models.
             **kwargs: Accepts but ignores OpenAI-specific parameters for compatibility.
 
         Returns:
@@ -73,6 +89,7 @@ class GeminiImageEditClient:
                 - A list of image bytes if successful.
                 - An empty string if successful, or an error message string if not.
         """
+        effective_model = model or self.model
         try:
             print(f"[GEMINI] edit_image called. prompt[:60]={prompt[:60]!r}, n={n}, size={size}, aspect_ratio={aspect_ratio}", flush=True)
 
@@ -86,6 +103,10 @@ class GeminiImageEditClient:
             else:
                 ar = SIZE_TO_ASPECT_RATIO.get(size, '1:1')
 
+            ratio_error = check_aspect_ratio(effective_model, ar)
+            if ratio_error:
+                return None, ratio_error
+
             # Configure the generation request
             config = types.GenerateContentConfig(
                 response_modalities=["Image"],
@@ -96,6 +117,7 @@ class GeminiImageEditClient:
 
             # Process each image and create image parts
             image_parts = []
+            raw_images: List[Tuple[bytes, str]] = []
             for idx, img in enumerate(images_to_process):
                 image_data = None
                 mime_type = "image/png"
@@ -118,6 +140,8 @@ class GeminiImageEditClient:
 
                 if not image_data:
                     return None, f"Failed to read image data at index {idx}."
+
+                raw_images.append((image_data, sniff_mime(image_data, mime_type)))
 
                 # Prepare the content with image - prefer modern API if available; fall back for older SDKs
                 image_part = None
@@ -154,13 +178,39 @@ class GeminiImageEditClient:
             # Generate the edited image(s)
             image_bytes_list: List[bytes] = []
 
+            if is_nano_banana_3(effective_model):
+                # NB3 is only documented via the Interactions API (images + text input).
+                if len(raw_images) > MAX_REFERENCE_IMAGES:
+                    return None, f"Nano Banana 3 accepts at most {MAX_REFERENCE_IMAGES} reference images."
+                last_error = ""
+                for i in range(n):
+                    results, nb3_error = await run_interaction_image(
+                        self.client,
+                        effective_model,
+                        prompt,
+                        images=raw_images,
+                        aspect_ratio=ar,
+                        image_size=image_size,
+                        background=background,
+                    )
+                    if results:
+                        image_bytes_list.append(results[0])
+                        logger.info(f"Image edited successfully with Nano Banana 3 ({i+1}/{n})")
+                    else:
+                        last_error = nb3_error
+                        if n == 1:
+                            return None, nb3_error
+                if not image_bytes_list:
+                    return None, last_error or "Image editing resulted in no image data."
+                return image_bytes_list, ""
+
             for i in range(n):
                 try:
                     # Build contents: all image parts followed by the prompt
                     contents = image_parts + [prompt]
                     response = await asyncio.to_thread(
                         self.client.models.generate_content,
-                        model=self.model,
+                        model=effective_model,
                         contents=contents,
                         config=config
                     )

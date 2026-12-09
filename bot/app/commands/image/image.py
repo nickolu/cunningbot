@@ -13,6 +13,7 @@ from bot.api.openai.image_generation_client import ImageGenerationClient
 from bot.api.openai.image_edit_client import ImageEditClient
 from bot.api.google.image_generation_client import GeminiImageGenerationClient
 from bot.api.google.image_edit_client import GeminiImageEditClient
+from bot.api.google.interactions_image import NANO_BANANA_3, NB3_ONLY_ASPECT_RATIOS, is_nano_banana_3
 from bot.api.os.file_service import FileService
 from bot.app.utils.logger import get_logger
 from bot.app.task_queue import get_task_queue
@@ -87,6 +88,7 @@ class ImageCog(commands.Cog):
                 "gemini": GeminiImageGenerationClient.factory(model="gemini-2.5-flash-image"),
                 "gemini-3-pro-image-preview": GeminiImageGenerationClient.factory(model="gemini-3-pro-image-preview"),
                 "gemini-3.1-flash-image-preview": GeminiImageGenerationClient.factory(model="gemini-3.1-flash-image-preview"),
+                NANO_BANANA_3: GeminiImageGenerationClient.factory(model=NANO_BANANA_3),
             }
             # Default Gemini client for backward compatibility
             self.gemini_generation_client = self.gemini_generation_clients["gemini"]
@@ -104,7 +106,9 @@ class ImageCog(commands.Cog):
         quality: Optional[str] = None,
         background: Optional[str] = None,
         model: Optional[str] = None,
-        already_responded: bool = False
+        already_responded: bool = False,
+        image_size: Optional[str] = None,
+        aspect_ratio: Optional[str] = None
     ) -> None:
         """Internal image handler that processes the actual image generation/editing request"""
         try:
@@ -130,11 +134,23 @@ class ImageCog(commands.Cog):
                     await interaction.response.send_message(error_msg)
                 return
 
+            gemini_edit_model: Optional[str] = None
+            # Nano Banana 3 only options (other Gemini models ignore size/background; new ratios are rejected)
+            nb3_kwargs: dict = {}
+            if aspect_ratio:
+                nb3_kwargs["aspect_ratio"] = aspect_ratio
             # Select the appropriate clients based on model
             if model in self.gemini_generation_clients:
                 # Use the specific Gemini model client
                 generation_client = self.gemini_generation_clients[model]
                 edit_client = self.gemini_edit_client
+                # Edits must honour the selected model (the shared edit client defaults to 2.5)
+                gemini_edit_model = generation_client.model
+                if is_nano_banana_3(gemini_edit_model):
+                    if image_size:
+                        nb3_kwargs["image_size"] = image_size
+                    if background != "auto":
+                        nb3_kwargs["background"] = background
             elif model in self.openai_clients:
                 # Use the specific OpenAI model client
                 generation_client = self.openai_clients[model]
@@ -170,7 +186,9 @@ class ImageCog(commands.Cog):
                     image_list_or_none, error_msg_edit = await edit_client.edit_image(
                         image=image_to_edit_bytes,
                         prompt=prompt,
-                        size=size
+                        size=size,
+                        model=gemini_edit_model,
+                        **nb3_kwargs
                     )
                 else:
                     # OpenAI editing
@@ -224,7 +242,9 @@ class ImageCog(commands.Cog):
             else:
                 print("Generating image...")
                 action_type = "generated"
-                generated_bytes_or_none, error_msg_gen = await generation_client.generate_image(prompt, size=size)
+                generated_bytes_or_none, error_msg_gen = await generation_client.generate_image(
+                    prompt, size=size, **(nb3_kwargs if is_gemini_model else {})
+                )
                 final_error_message = error_msg_gen
                 final_image_bytes = generated_bytes_or_none
 
@@ -299,8 +319,12 @@ class ImageCog(commands.Cog):
             is_openai_model = not is_gemini
             if quality != "auto" and is_openai_model:
                 params_used.append(f"Quality: {quality}")
-            if background != "auto" and is_openai_model:
+            if background != "auto" and (is_openai_model or "background" in nb3_kwargs):
                 params_used.append(f"Background: {background}")
+            if "image_size" in nb3_kwargs:
+                params_used.append(f"Image size: {nb3_kwargs['image_size']}")
+            if aspect_ratio and is_gemini:
+                params_used.append(f"Aspect ratio: {aspect_ratio}")
 
             params_text = f" ({', '.join(params_used)})" if params_used else ""
             base_message_content = f"Image {action_type} for {interaction.user.mention}:\nPrompt: *{prompt}*{params_text}"
@@ -481,7 +505,8 @@ class ImageCog(commands.Cog):
             result_images, error_msg_edit = await edit_client.edit_image(
                 image=image_bytes_list,
                 prompt=prompt,
-                size=size
+                size=size,
+                model=self.gemini_generation_clients[model].model
             )
 
             if not result_images or len(result_images) == 0:
@@ -611,7 +636,9 @@ class ImageCog(commands.Cog):
         model="AI model to use for generation",
         size="Size of the generated image",
         quality="Quality of the generated image (OpenAI only, editing only)",
-        background="Background setting for the generated image (OpenAI only, editing only)"
+        background="Background setting (OpenAI editing; Nano Banana 3 supports transparent)",
+        image_size="Nano Banana 3 only: output resolution (1K or 2K)",
+        aspect_ratio="Gemini only: aspect ratio (1:4, 4:1, 1:8, 8:1 are Nano Banana 3 only)"
     )
     @app_commands.choices(
         model=[
@@ -619,6 +646,7 @@ class ImageCog(commands.Cog):
             app_commands.Choice(name="Google Gemini 2.5 Flash", value="gemini"),
             app_commands.Choice(name="Google Gemini 3 Pro", value="gemini-3-pro-image-preview"),
             app_commands.Choice(name="Nano Banana 2 (gemini-3.1-flash-image-preview)", value="gemini-3.1-flash-image-preview"),
+            app_commands.Choice(name="Nano Banana 3 (paid, slower, best quality)", value=NANO_BANANA_3),
             app_commands.Choice(name="ChatGPT Image (Latest)", value="chatgpt-image-latest"),
             app_commands.Choice(name="GPT Image 1.5", value="gpt-image-1.5"),
             app_commands.Choice(name="GPT Image 1", value="gpt-image-1"),
@@ -648,6 +676,19 @@ class ImageCog(commands.Cog):
             app_commands.Choice(name="Opaque", value="opaque"),
         ]
     )
+    @app_commands.choices(
+        image_size=[
+            app_commands.Choice(name="1K", value="1K"),
+            app_commands.Choice(name="2K", value="2K"),
+        ]
+    )
+    @app_commands.choices(
+        aspect_ratio=[
+            app_commands.Choice(name=r if r not in NB3_ONLY_ASPECT_RATIOS else f"{r} (Nano Banana 3 only)", value=r)
+            for r in ["1:1", "2:3", "3:2", "3:4", "4:3", "4:5", "5:4", "9:16", "16:9", "21:9",
+                      *NB3_ONLY_ASPECT_RATIOS]
+        ]
+    )
     async def image(
         self,
         interaction: discord.Interaction,
@@ -656,7 +697,9 @@ class ImageCog(commands.Cog):
         model: Optional[str] = None,
         size: Optional[str] = None,
         quality: Optional[str] = None,
-        background: Optional[str] = None
+        background: Optional[str] = None,
+        image_size: Optional[str] = None,
+        aspect_ratio: Optional[str] = None
     ) -> None:
         """Queue an image generation/editing request for processing"""
         # Check if image generation is globally enabled
@@ -693,7 +736,8 @@ class ImageCog(commands.Cog):
             # Enqueue the actual image processing task
             task_id = await task_queue.enqueue_task(
                 self._image_handler,
-                interaction, prompt, attachment, size, quality, background, model, already_responded
+                interaction, prompt, attachment, size, quality, background, model, already_responded,
+                image_size, aspect_ratio
             )
             
             logger.info(f"Image command queued with task ID: {task_id}")

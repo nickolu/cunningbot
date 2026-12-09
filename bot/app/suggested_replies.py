@@ -132,6 +132,27 @@ async def _remove_buttons(channel: Any, message_id: Optional[int]) -> None:
         logger.info({"event": "suggestions_remove_failed", "message_id": message_id, "error": str(e)})
 
 
+_DISCORD_ATTACHMENT_URL = re.compile(
+    r"(?<![<\w])(https?://(?:cdn\.discordapp\.com|media\.discordapp\.net)/attachments/[^\s<>]+)"
+)
+_TRAILING_PUNCTUATION = ".,;:!?)]}'\"*_"
+
+
+def suppress_attachment_unfurls(text: str) -> str:
+    """Wrap bare Discord attachment URLs in <...> so Discord does not unfurl them.
+
+    The agent posts generated and edited images as attachments itself; if its reply
+    also contains the CDN link, Discord embeds a second copy of the image.
+    """
+
+    def wrap(match: "re.Match[str]") -> str:
+        url = match.group(1)
+        stripped = url.rstrip(_TRAILING_PUNCTUATION)
+        return f"<{stripped}>{url[len(stripped):]}"
+
+    return _DISCORD_ATTACHMENT_URL.sub(wrap, text)
+
+
 async def send_agent_reply(
     channel: Any,
     guild_id: Any,
@@ -146,6 +167,8 @@ async def send_agent_reply(
     the previous buttons alone. Buttons are best effort: if Redis fails, the
     reply is still posted, without them.
     """
+    if text:
+        text = suppress_attachment_unfurls(text)
     chunks = split_message(text) if text and text.strip() else []
     if not chunks:
         return

@@ -12,11 +12,18 @@ from google import genai
 from google.genai import types
 
 from bot.app.utils.logger import get_logger
+from bot.api.google.interactions_image import (
+    NANO_BANANA_3,
+    check_aspect_ratio,
+    is_nano_banana_3,
+    run_interaction_image,
+)
 
 logger = get_logger()
 
 # Gemini supports aspect ratios, not fixed pixel sizes
-PermittedImageAspectRatioType = Literal['1:1', '2:3', '3:2', '3:4', '4:3', '4:5', '5:4', '9:16', '16:9', '21:9']
+PermittedImageAspectRatioType = Literal['1:1', '2:3', '3:2', '3:4', '4:3', '4:5', '5:4', '9:16', '16:9', '21:9', '1:4', '4:1', '1:8', '8:1']
+# '1:4', '4:1', '1:8', '8:1' are Nano Banana 3 only; other models reject them in generate_image.
 
 # Mapping from OpenAI-style size formats to Gemini aspect ratios
 SIZE_TO_ASPECT_RATIO = {
@@ -43,7 +50,9 @@ class GeminiImageGenerationClient:
         prompt: str,
         *,
         size: str = "1024x1024",
-        aspect_ratio: Optional[PermittedImageAspectRatioType] = None
+        aspect_ratio: Optional[PermittedImageAspectRatioType] = None,
+        image_size: Optional[str] = None,
+        background: Optional[str] = None,
     ) -> tuple[Optional[bytes], str]:
         """
         Generate an image from a prompt using Google Gemini's image generation API.
@@ -52,6 +61,9 @@ class GeminiImageGenerationClient:
             prompt: The text description of the image to generate
             size: OpenAI-style size string (will be converted to aspect ratio)
             aspect_ratio: Direct Gemini aspect ratio specification (overrides size)
+            image_size: Nano Banana 3 only: "1K" or "2K". Ignored on other models.
+            background: Nano Banana 3 only: "auto", "transparent" or "opaque" (transparent
+                forces PNG). Ignored on other models.
 
         Returns:
             A tuple of (image_bytes, error_message). If successful, error_message is empty.
@@ -63,6 +75,28 @@ class GeminiImageGenerationClient:
                 ar = aspect_ratio
             else:
                 ar = SIZE_TO_ASPECT_RATIO.get(size, '1:1')
+
+            ratio_error = check_aspect_ratio(self.model, ar)
+            if ratio_error:
+                return None, ratio_error
+
+            if is_nano_banana_3(self.model):
+                # NB3 is only documented via the Interactions API.
+                images, error = await run_interaction_image(
+                    self.client,
+                    self.model,
+                    prompt,
+                    aspect_ratio=ar,
+                    image_size=image_size,
+                    background=background,
+                )
+                if not images:
+                    return None, error
+                logger.info(f"Image generated successfully with Nano Banana 3 for prompt: '{prompt[:50]}...'")
+                return images[0], ""
+
+            if image_size or (background and background != "auto"):
+                logger.info(f"Ignoring image_size/background for non-NB3 model {self.model}")
 
             # Configure the generation request
             config = types.GenerateContentConfig(

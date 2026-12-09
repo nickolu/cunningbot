@@ -164,8 +164,8 @@ async def test_publish_page_allows_hosted_urls():
 
 
 @pytest.mark.asyncio
-async def test_generate_image_returns_a_usable_url_not_an_attachment_scheme():
-    """The original bug: no URL in the result, so the model invented one."""
+async def test_generate_image_returns_internal_url_not_an_attachment_scheme():
+    """The URL stays so edit_image/host_image can chain in one turn, labelled do-not-paste (#72)."""
     from bot.domain.agent.agent_tools import _send_image_and_describe
 
     class Msg:
@@ -178,8 +178,12 @@ async def test_generate_image_returns_a_usable_url_not_an_attachment_scheme():
 
     out = await _send_image_and_describe(Chan(), b"png", "f.png", "Image generated.")
     assert "https://cdn.discordapp.com/a/b.png" in out
-    assert "attachment://" not in out
-    assert "do NOT put this on a page" in out
+    assert "attachment://" not in out.replace("never write attachment:// links", "")
+    assert "Internal reference URL for edit_image/host_image tools only" in out
+    assert "already posted" in out
+    assert "Do NOT paste this or any link" in out
+    assert "expires in about a day" in out
+    assert "never put it on a page" in out
 
 
 @pytest.mark.asyncio
@@ -202,3 +206,5 @@ async def test_generate_image_with_host_returns_permanent_url():
 
     assert "blob.vercel-storage.com" in out
     assert "safe to put on a page" in out
+    assert "do NOT paste it in chat" in out
+    assert "Internal reference URL for edit_image/host_image tools only" in out

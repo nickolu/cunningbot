@@ -37,8 +37,11 @@ HELP_PAGES = [
             "Generate or edit an image.\n"
             "- `prompt` — what to generate\n"
             "- `attachment` — existing image to edit\n"
-            "- `model` — Gemini 2.5 Flash (default), Gemini 3 Pro, Nano Banana 2, ChatGPT-Image-Latest, etc.\n"
+            "- `model` — Gemini 2.5 Flash (default), Gemini 3 Pro, Nano Banana 2, Nano Banana 3 (paid, slower), ChatGPT-Image-Latest, etc.\n"
             "- `size` — auto, 1024×1024, 1536×1024, 1024×1536\n"
+            "- `image_size` — Nano Banana 3 only: 1K or 2K\n"
+            "- `background` — transparent PNG (Nano Banana 3 or OpenAI)\n"
+            "- `aspect_ratio` — Gemini only; 1:4, 4:1, 1:8, 8:1 are Nano Banana 3 only\n"
             "Requests are queued and processed in order."
         ),
         inline=False,

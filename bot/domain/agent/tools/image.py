@@ -8,6 +8,7 @@ import discord
 
 from bot.api.openai.image_generation_client import ImageGenerationClient
 from bot.api.google.image_generation_client import GeminiImageGenerationClient
+from bot.api.google.interactions_image import NANO_BANANA_3, NB3_ONLY_ASPECT_RATIOS
 from bot.app.utils.logger import get_logger
 from bot.domain.agent.tools.base import AgentTool
 from bot.domain.agent.tools._shared import _send_image_and_describe
@@ -44,9 +45,29 @@ SCHEMA: dict = {
                 },
                 "model": {
                     "type": "string",
-                    "enum": ["gemini", "gpt-image-2", "gpt-image-1"],
-                    "description": "Model to use for generation. Default gemini.",
+                    "enum": ["gemini", "gemini-nano-banana-3", "gpt-image-2", "gpt-image-1"],
+                    "description": (
+                        "Model to use for generation. Default gemini. "
+                        "gemini-nano-banana-3 (Nano Banana 3) is the best-quality, slowest and paid option; "
+                        "use it only when asked, or when the user needs a transparent background or 2K output."
+                    ),
                     "default": "gemini",
+                },
+                "image_size": {
+                    "type": "string",
+                    "enum": ["1K", "2K"],
+                    "description": "gemini-nano-banana-3 only: output resolution. Default 1K.",
+                },
+                "background": {
+                    "type": "string",
+                    "enum": ["auto", "transparent", "opaque"],
+                    "description": "gemini-nano-banana-3 only: 'transparent' returns a PNG with a transparent background.",
+                },
+                "aspect_ratio": {
+                    "type": "string",
+                    "enum": ["1:1", "2:3", "3:2", "3:4", "4:3", "4:5", "5:4", "9:16", "16:9", "21:9",
+                             "1:4", "4:1", "1:8", "8:1"],
+                    "description": "Gemini models only (overrides size). 1:4, 4:1, 1:8 and 8:1 need gemini-nano-banana-3.",
                 },
                 "host": {
                     "type": "boolean",
@@ -139,11 +160,27 @@ async def execute_generate_image(
             model_used = "GPT Image 1"
         except EnvironmentError:
             return "OpenAI image generation is not available (no API key configured)."
+    elif model_pref == NANO_BANANA_3:
+        gen_kwargs: Dict[str, Any] = {}
+        for key in ("image_size", "background", "aspect_ratio"):
+            if arguments.get(key):
+                gen_kwargs[key] = arguments[key]
+        try:
+            client = GeminiImageGenerationClient.factory(model=NANO_BANANA_3)
+        except EnvironmentError:
+            return "Nano Banana 3 is not available (no Google API key configured)."
+        image_bytes, error_msg = await client.generate_image(prompt, size=size, **gen_kwargs)
+        model_used = "Nano Banana 3"
     else:
         # Default: try Gemini first, fall back to OpenAI
         try:
             client = GeminiImageGenerationClient.factory()
-            image_bytes, error_msg = await client.generate_image(prompt, size=size)
+            gemini_kwargs: Dict[str, Any] = {}
+            if arguments.get("aspect_ratio"):
+                if arguments["aspect_ratio"] in NB3_ONLY_ASPECT_RATIOS:
+                    return f"Aspect ratio {arguments['aspect_ratio']} needs model gemini-nano-banana-3."
+                gemini_kwargs["aspect_ratio"] = arguments["aspect_ratio"]
+            image_bytes, error_msg = await client.generate_image(prompt, size=size, **gemini_kwargs)
             model_used = "Gemini"
         except EnvironmentError:
             pass  # GOOGLE_API_KEY not set

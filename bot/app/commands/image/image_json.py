@@ -14,6 +14,7 @@ from bot.api.openai.image_generation_client import ImageGenerationClient
 from bot.api.openai.image_edit_client import ImageEditClient
 from bot.api.google.image_generation_client import GeminiImageGenerationClient
 from bot.api.google.image_edit_client import GeminiImageEditClient
+from bot.api.google.interactions_image import NANO_BANANA_3, is_nano_banana_3
 from bot.api.os.file_service import FileService
 from bot.app.utils.logger import get_logger
 from bot.app.task_queue import get_task_queue
@@ -36,9 +37,15 @@ class ImageJsonCog(commands.Cog):
 
         # Initialize Gemini clients (will only work if GOOGLE_API_KEY is set)
         self.gemini_generation_client = None
+        self.gemini_generation_clients = {}
         self.gemini_edit_client = None
         try:
             self.gemini_generation_client = GeminiImageGenerationClient.factory()
+            # Selectable Gemini models; "gemini" stays the default (2.5 Flash).
+            self.gemini_generation_clients = {
+                "gemini": self.gemini_generation_client,
+                NANO_BANANA_3: GeminiImageGenerationClient.factory(model=NANO_BANANA_3),
+            }
             self.gemini_edit_client = GeminiImageEditClient.factory()
         except EnvironmentError as e:
             logger.warning(f"Gemini image generation unavailable: {e}")
@@ -68,7 +75,8 @@ class ImageJsonCog(commands.Cog):
             model = "gemini" if self.gemini_generation_client else "openai"
 
         # Validate explicit Gemini selection (show error), but if defaulting and unavailable we already fell back
-        if model == "gemini" and not self.gemini_generation_client:
+        is_gemini_model = model == "gemini" or model in self.gemini_generation_clients
+        if is_gemini_model and not self.gemini_generation_client:
             error_msg = "Google Gemini model is not available. Please ensure GOOGLE_API_KEY is configured."
             if interaction.response.is_done():
                 await interaction.followup.send(error_msg)
@@ -77,9 +85,15 @@ class ImageJsonCog(commands.Cog):
             return
 
         # Select the appropriate clients based on model
-        if model == "gemini":
-            generation_client = self.gemini_generation_client
+        gemini_edit_model: Optional[str] = None
+        nb3_kwargs: dict = {}
+        if is_gemini_model:
+            generation_client = self.gemini_generation_clients.get(model, self.gemini_generation_client)
             edit_client = self.gemini_edit_client
+            # Edits must honour the selected model (the shared edit client defaults to 2.5)
+            gemini_edit_model = generation_client.model
+            if is_nano_banana_3(gemini_edit_model) and background != "auto":
+                nb3_kwargs["background"] = background
         elif model in self.openai_clients:
             generation_client = self.openai_clients[model]
             edit_client = self.openai_edit_client
@@ -108,12 +122,14 @@ class ImageJsonCog(commands.Cog):
                 return
 
             # For Gemini, check if editing is supported
-            if model == "gemini":
+            if is_gemini_model:
                 # Gemini supports editing
                 image_list_or_none, error_msg_edit = await edit_client.edit_image(
                     image=image_to_edit_bytes,
                     prompt=prompt,
-                    size=size
+                    size=size,
+                    model=gemini_edit_model,
+                    **nb3_kwargs
                 )
             else:
                 # OpenAI editing
@@ -145,7 +161,9 @@ class ImageJsonCog(commands.Cog):
         else:
             print("Generating image...")
             action_type = "generated"
-            generated_bytes_or_none, error_msg_gen = await generation_client.generate_image(prompt, size=size)
+            generated_bytes_or_none, error_msg_gen = await generation_client.generate_image(
+                prompt, size=size, **(nb3_kwargs if is_gemini_model else {})
+            )
             final_error_message = error_msg_gen
             final_image_bytes = generated_bytes_or_none
 
@@ -190,7 +208,7 @@ class ImageJsonCog(commands.Cog):
             params_used.append(f"Size: {size}")
         if quality != "auto" and model == "openai":
             params_used.append(f"Quality: {quality}")
-        if background != "auto" and model == "openai":
+        if background != "auto" and (model == "openai" or "background" in nb3_kwargs):
             params_used.append(f"Background: {background}")
 
         params_text = f" ({', '.join(params_used)})" if params_used else ""
@@ -249,7 +267,7 @@ class ImageJsonCog(commands.Cog):
         model="AI model to use for generation",
         size="Size of the generated image",
         quality="Quality of the generated image (OpenAI only, e.g., 'high', 'medium', 'auto')",
-        background="Background setting for the generated image (OpenAI only, e.g., 'transparent', 'opaque', 'auto')",
+        background="Background setting (OpenAI, or Nano Banana 3 for transparent PNG): 'transparent', 'opaque', 'auto'",
         custom_1="Custom parameter name (e.g., 'colorTemperature')",
         custom_1_value="Custom parameter value (e.g., '5000k')",
         custom_2="Custom parameter name (e.g., 'colorTemperature')",
@@ -262,6 +280,7 @@ class ImageJsonCog(commands.Cog):
             app_commands.Choice(name="GPT Image 2 (Latest)", value="gpt-image-2"),
             app_commands.Choice(name="OpenAI (GPT Image 1)", value="openai"),
             app_commands.Choice(name="Google Gemini 2.5 Flash", value="gemini"),
+            app_commands.Choice(name="Nano Banana 3 (paid, slower, best quality)", value=NANO_BANANA_3),
         ]
     )
     @app_commands.choices(

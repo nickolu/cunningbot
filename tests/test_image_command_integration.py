@@ -536,3 +536,100 @@ class TestImageCommandRateLimitHandling:
         assert "Rate Limit" not in message
         assert "unexpected error" in message.lower() or "error occurred" in message.lower()
 
+
+
+class TestGeminiEditHonoursSelectedModel:
+    """Regression: /image edits with a Gemini model must route through that model."""
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("choice,model_id", [
+        ("gemini", "gemini-2.5-flash-image"),
+        ("gemini-3-pro-image-preview", "gemini-3-pro-image-preview"),
+        ("gemini-3.1-flash-image-preview", "gemini-3.1-flash-image-preview"),
+    ])
+    @patch("bot.app.commands.image.image.FileService")
+    async def test_edit_passes_selected_model(self, _fs: Mock, choice: str, model_id: str) -> None:
+        cog = ImageCog(MagicMock())
+        gen = MagicMock()
+        gen.model = model_id
+        cog.gemini_generation_client = gen
+        cog.gemini_generation_clients = {choice: gen}
+        edit = AsyncMock()
+        edit.edit_image = AsyncMock(return_value=([b"png"], ""))
+        cog.gemini_edit_client = edit
+
+        attachment = MagicMock(spec=discord.Attachment)
+        attachment.filename = "a.png"
+        attachment.read = AsyncMock(return_value=b"data")
+        interaction = AsyncMock(spec=discord.Interaction)
+        interaction.user.id = 1
+        interaction.user.mention = "<@1>"
+        interaction.user.display_name = "U"
+        interaction.response.is_done.return_value = True
+        interaction.followup.send = AsyncMock()
+
+        await cog._image_handler(
+            interaction, prompt="edit", attachment=attachment,
+            model=choice, already_responded=True,
+        )
+        assert edit.edit_image.call_args.kwargs["model"] == model_id
+
+
+class TestNanoBanana3Routing:
+    """/image routes Nano Banana 3 through its own client and options."""
+
+    def _interaction(self) -> AsyncMock:
+        i = AsyncMock(spec=discord.Interaction)
+        i.user.id = 1
+        i.user.mention = "<@1>"
+        i.user.display_name = "U"
+        i.response.is_done.return_value = True
+        i.followup.send = AsyncMock()
+        return i
+
+    def test_nb3_registered_and_default_unchanged(self) -> None:
+        cog = ImageCog(MagicMock())
+        assert "gemini-nano-banana-3" in cog.gemini_generation_clients
+        assert cog.gemini_generation_client is cog.gemini_generation_clients["gemini"]
+        assert cog.gemini_generation_client.model == "gemini-2.5-flash-image"
+        model_param = next(p for p in cog.image.parameters if p.name == "model")
+        assert "gemini-nano-banana-3" in {c.value for c in model_param.choices}
+        size_param = next(p for p in cog.image.parameters if p.name == "image_size")
+        assert [c.value for c in size_param.choices] == ["1K", "2K"]
+
+    @pytest.mark.asyncio
+    @patch("bot.app.commands.image.image.FileService")
+    async def test_generate_passes_nb3_options(self, _fs: Mock) -> None:
+        cog = ImageCog(MagicMock())
+        gen = MagicMock()
+        gen.model = "gemini-nano-banana-3"
+        gen.generate_image = AsyncMock(return_value=(b"png", ""))
+        cog.gemini_generation_client = gen
+        cog.gemini_generation_clients = {"gemini-nano-banana-3": gen}
+        await cog._image_handler(
+            self._interaction(), prompt="logo", model="gemini-nano-banana-3",
+            background="transparent", image_size="2K", aspect_ratio="8:1", already_responded=True,
+        )
+        kw = gen.generate_image.call_args.kwargs
+        assert kw == {"size": "auto", "aspect_ratio": "8:1", "image_size": "2K", "background": "transparent"}
+
+    @pytest.mark.asyncio
+    @patch("bot.app.commands.image.image.FileService")
+    async def test_edit_passes_nb3_model_and_options(self, _fs: Mock) -> None:
+        cog = ImageCog(MagicMock())
+        gen = MagicMock()
+        gen.model = "gemini-nano-banana-3"
+        cog.gemini_generation_client = gen
+        cog.gemini_generation_clients = {"gemini-nano-banana-3": gen}
+        cog.gemini_edit_client = AsyncMock()
+        cog.gemini_edit_client.edit_image = AsyncMock(return_value=([b"png"], ""))
+        att = MagicMock(spec=discord.Attachment)
+        att.filename = "a.png"
+        att.read = AsyncMock(return_value=b"d")
+        await cog._image_handler(
+            self._interaction(), prompt="cut out", attachment=att, model="gemini-nano-banana-3",
+            background="transparent", image_size="1K", already_responded=True,
+        )
+        kw = cog.gemini_edit_client.edit_image.call_args.kwargs
+        assert kw["model"] == "gemini-nano-banana-3"
+        assert kw["image_size"] == "1K" and kw["background"] == "transparent"

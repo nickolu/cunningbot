@@ -43,6 +43,7 @@ SCHEMA: dict = {
                     "enum": [
                         "gemini-2.5-flash",
                         "gemini-3-pro",
+                        "gemini-nano-banana-3",
                         "gpt-image-2",
                         "gpt-image-1",
                     ],
@@ -50,6 +51,8 @@ SCHEMA: dict = {
                         "Image model to use. "
                         "gemini-2.5-flash (default, fast and cheap), "
                         "gemini-3-pro (higher quality), "
+                        "gemini-nano-banana-3 (Nano Banana 3: best quality, slower, paid; "
+                        "use only when asked or when a transparent background / 2K output is needed), "
                         "gpt-image-2 (OpenAI latest), "
                         "gpt-image-1 (OpenAI)."
                     ),
@@ -60,6 +63,16 @@ SCHEMA: dict = {
                     "enum": ["1024x1024", "1536x1024", "1024x1536"],
                     "description": "Output image dimensions. Default square.",
                     "default": "1024x1024",
+                },
+                "image_size": {
+                    "type": "string",
+                    "enum": ["1K", "2K"],
+                    "description": "gemini-nano-banana-3 only: output resolution. Default 1K.",
+                },
+                "background": {
+                    "type": "string",
+                    "enum": ["auto", "transparent", "opaque"],
+                    "description": "gemini-nano-banana-3 only: 'transparent' returns a PNG with a transparent background.",
                 },
                 "host": {
                     "type": "boolean",
@@ -81,6 +94,7 @@ SCHEMA: dict = {
 IMAGE_EDIT_MODELS = {
     "gemini-2.5-flash": "gemini-2.5-flash-image",
     "gemini-3-pro": "gemini-3-pro-image-preview",
+    "gemini-nano-banana-3": "gemini-nano-banana-3",
     "gpt-image-2": "gpt-image-2-2026-04-21",
     "gpt-image-1": "gpt-image-1",
 }
@@ -131,10 +145,16 @@ async def execute_edit_image(
             )
         else:
             client = GeminiImageEditClient.factory(model=actual_model)
+            nb3_kwargs: Dict[str, Any] = {}
+            if model_key == "gemini-nano-banana-3":
+                for key in ("image_size", "background"):
+                    if arguments.get(key):
+                        nb3_kwargs[key] = arguments[key]
             result_images, error_msg = await client.edit_image(
                 image=image_bytes,
                 prompt=prompt,
                 size=size,
+                **nb3_kwargs,
             )
     except EnvironmentError:
         key_name = "OPENAI_API_KEY" if is_openai else "GOOGLE_API_KEY"
