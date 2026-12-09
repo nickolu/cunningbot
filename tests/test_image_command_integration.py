@@ -536,3 +536,40 @@ class TestImageCommandRateLimitHandling:
         assert "Rate Limit" not in message
         assert "unexpected error" in message.lower() or "error occurred" in message.lower()
 
+
+
+class TestGeminiEditHonoursSelectedModel:
+    """Regression: /image edits with a Gemini model must route through that model."""
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("choice,model_id", [
+        ("gemini", "gemini-2.5-flash-image"),
+        ("gemini-3-pro-image-preview", "gemini-3-pro-image-preview"),
+        ("gemini-3.1-flash-image-preview", "gemini-3.1-flash-image-preview"),
+    ])
+    @patch("bot.app.commands.image.image.FileService")
+    async def test_edit_passes_selected_model(self, _fs: Mock, choice: str, model_id: str) -> None:
+        cog = ImageCog(MagicMock())
+        gen = MagicMock()
+        gen.model = model_id
+        cog.gemini_generation_client = gen
+        cog.gemini_generation_clients = {choice: gen}
+        edit = AsyncMock()
+        edit.edit_image = AsyncMock(return_value=([b"png"], ""))
+        cog.gemini_edit_client = edit
+
+        attachment = MagicMock(spec=discord.Attachment)
+        attachment.filename = "a.png"
+        attachment.read = AsyncMock(return_value=b"data")
+        interaction = AsyncMock(spec=discord.Interaction)
+        interaction.user.id = 1
+        interaction.user.mention = "<@1>"
+        interaction.user.display_name = "U"
+        interaction.response.is_done.return_value = True
+        interaction.followup.send = AsyncMock()
+
+        await cog._image_handler(
+            interaction, prompt="edit", attachment=attachment,
+            model=choice, already_responded=True,
+        )
+        assert edit.edit_image.call_args.kwargs["model"] == model_id

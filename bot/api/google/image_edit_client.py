@@ -54,6 +54,7 @@ class GeminiImageEditClient:
         n: int = 1,
         size: str = "1024x1024",
         aspect_ratio: Optional[PermittedImageAspectRatioType] = None,
+        model: Optional[str] = None,
         **kwargs  # Accept but ignore OpenAI-specific params like quality, background
     ) -> Tuple[Optional[List[bytes]], str]:
         """
@@ -66,6 +67,8 @@ class GeminiImageEditClient:
             n: The number of images to generate (Note: Gemini generates one at a time).
             size: OpenAI-style size string (will be converted to aspect ratio).
             aspect_ratio: Direct Gemini aspect ratio specification (overrides size).
+            model: Optional Gemini model ID to use for this call instead of the
+                   client's default model (so callers can honour a user-selected model).
             **kwargs: Accepts but ignores OpenAI-specific parameters for compatibility.
 
         Returns:
@@ -73,6 +76,7 @@ class GeminiImageEditClient:
                 - A list of image bytes if successful.
                 - An empty string if successful, or an error message string if not.
         """
+        effective_model = model or self.model
         try:
             print(f"[GEMINI] edit_image called. prompt[:60]={prompt[:60]!r}, n={n}, size={size}, aspect_ratio={aspect_ratio}", flush=True)
 
@@ -160,7 +164,7 @@ class GeminiImageEditClient:
                     contents = image_parts + [prompt]
                     response = await asyncio.to_thread(
                         self.client.models.generate_content,
-                        model=self.model,
+                        model=effective_model,
                         contents=contents,
                         config=config
                     )

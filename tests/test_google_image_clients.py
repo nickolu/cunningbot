@@ -578,3 +578,27 @@ class TestGeminiImageEditClient:
             assert result[0] == fake_bytes
             assert error_msg == ""
 
+
+
+class TestGeminiEditModelOverride:
+    """Regression: edits must use the selected model, not only the client default."""
+
+    @pytest.mark.asyncio
+    async def test_edit_image_uses_model_override(self) -> None:
+        with patch.dict("os.environ", {"GOOGLE_API_KEY": "test-key"}), \
+             patch("bot.api.google.image_edit_client.genai") as mock_genai, \
+             patch("bot.api.google.image_edit_client.types"), \
+             patch("bot.api.google.image_edit_client.asyncio.to_thread", new_callable=AsyncMock) as mock_to_thread:
+            part = SimpleNamespace(inline_data=SimpleNamespace(data=b"edited"))
+            mock_to_thread.return_value = SimpleNamespace(
+                candidates=[SimpleNamespace(content=SimpleNamespace(parts=[part]))]
+            )
+            client = GeminiImageEditClient()  # default 2.5 model
+            result, err = await client.edit_image(
+                image=b"img", prompt="p", model="gemini-3-pro-image-preview"
+            )
+            assert err == "" and result == [b"edited"]
+            assert mock_to_thread.call_args.kwargs["model"] == "gemini-3-pro-image-preview"
+
+            await client.edit_image(image=b"img", prompt="p")
+            assert mock_to_thread.call_args.kwargs["model"] == "gemini-2.5-flash-image"

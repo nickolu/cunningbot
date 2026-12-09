@@ -130,11 +130,14 @@ class ImageCog(commands.Cog):
                     await interaction.response.send_message(error_msg)
                 return
 
+            gemini_edit_model: Optional[str] = None
             # Select the appropriate clients based on model
             if model in self.gemini_generation_clients:
                 # Use the specific Gemini model client
                 generation_client = self.gemini_generation_clients[model]
                 edit_client = self.gemini_edit_client
+                # Edits must honour the selected model (the shared edit client defaults to 2.5)
+                gemini_edit_model = generation_client.model
             elif model in self.openai_clients:
                 # Use the specific OpenAI model client
                 generation_client = self.openai_clients[model]
@@ -170,7 +173,8 @@ class ImageCog(commands.Cog):
                     image_list_or_none, error_msg_edit = await edit_client.edit_image(
                         image=image_to_edit_bytes,
                         prompt=prompt,
-                        size=size
+                        size=size,
+                        model=gemini_edit_model
                     )
                 else:
                     # OpenAI editing
@@ -481,7 +485,8 @@ class ImageCog(commands.Cog):
             result_images, error_msg_edit = await edit_client.edit_image(
                 image=image_bytes_list,
                 prompt=prompt,
-                size=size
+                size=size,
+                model=self.gemini_generation_clients[model].model
             )
 
             if not result_images or len(result_images) == 0:
