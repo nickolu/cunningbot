@@ -19,30 +19,40 @@ async def _send_image_and_describe(
     """Post an image to the channel and tell the model not to re-share it.
 
     The file is attached to the channel message here, so it is already visible.
-    The Discord CDN URL is deliberately NOT returned: the model used to paste it
-    into its reply and Discord unfurled it, showing every image twice. The result
-    says the image is already posted and must not be linked again.
+    Discord's attachment URL is still returned so tools can chain in the same turn
+    (edit_image and host_image take an ``image_url``), but it is labelled an
+    internal reference: the model used to paste it into its reply, and Discord
+    unfurled it as a second copy of the image (#72). The real guard against that is
+    ``suppress_attachment_unfurls`` in send_agent_reply plus the system prompt.
 
-    The model still must not invent URLs such as ``attachment://generated_image``
-    (a Discord-internal scheme that is broken on the open web), so the result also
-    says how to get a real one: when the image is headed for a page, ``host=True``
-    uploads the bytes already in hand and returns a permanent URL, avoiding a
-    re-download just to re-host it. That URL is for page building only.
+    The URL stops resolving after about a day, so it never belongs on a page. When the
+    image is headed for a page, ``host=True`` uploads the bytes already in hand and
+    returns a permanent URL, avoiding a re-download just to re-host it.
     """
     stream = BytesIO(image_bytes)
     stream.seek(0)
     message = await channel.send(file=discord.File(fp=stream, filename=filename))
 
+    temp_url = ""
+    if message is not None and getattr(message, "attachments", None):
+        temp_url = message.attachments[0].url
+
     posted = f"{summary} It is already posted in the channel as an attachment."
     no_relink = (
-        "Do NOT paste a link to it or describe it as a link in your reply; "
+        "Do NOT paste this or any link to the image in your reply; "
         "just reply normally (for example, a short caption)."
+    )
+    internal = (
+        f" Internal reference URL for edit_image/host_image tools only (temporary, "
+        f"expires in about a day -- never put it on a page): {temp_url}. {no_relink}"
+        if temp_url
+        else f" {no_relink}"
     )
 
     if host:
         guild = getattr(channel, "guild", None)
         if guild is None:
-            return f"{posted} Could not host it (not in a server). {no_relink}"
+            return f"{posted} Could not host it (not in a server).{internal}"
         try:
             from bot.domain.pages.image_service import host_image_bytes
 
@@ -52,14 +62,14 @@ async def _send_image_and_describe(
             return (
                 f"{posted} Permanent URL, safe to put on a page: {hosted} -- use it only "
                 f"when building a page (publish_page); do NOT paste it in chat, the image "
-                f"is already posted."
+                f"is already posted.{internal}"
             )
         except EnvironmentError:
-            return f"{posted} Image hosting is not configured. {no_relink}"
+            return f"{posted} Image hosting is not configured.{internal}"
         except RuntimeError as e:
-            return f"{posted} Could not host it ({e}). {no_relink}"
+            return f"{posted} Could not host it ({e}).{internal}"
 
     return (
-        f"{posted} {no_relink} If it needs to go on a page, regenerate with host=true "
-        f"(never write attachment:// links)."
+        f"{posted}{internal} If it needs to go on a page, call host_image first or "
+        f"regenerate with host=true (never write attachment:// links)."
     )
