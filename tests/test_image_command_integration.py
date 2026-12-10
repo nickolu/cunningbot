@@ -633,3 +633,35 @@ class TestNanoBanana3Routing:
         kw = cog.gemini_edit_client.edit_image.call_args.kwargs
         assert kw["model"] == "gemini-nano-banana-3"
         assert kw["image_size"] == "1K" and kw["background"] == "transparent"
+
+
+class TestImageSaveFailureMessage:
+    """A failed disk save shows quiet subtext, not the raw error (#73)."""
+
+    @pytest.mark.asyncio
+    @patch("bot.app.commands.image.image.logger")
+    @patch("bot.app.commands.image.image.FileService")
+    async def test_save_failure_shows_quiet_note(self, fs: Mock, mock_logger: Mock) -> None:
+        fs.write_bytes.side_effect = PermissionError("denied: /app/edited_images")
+        cog = ImageCog(MagicMock())
+        gen = MagicMock()
+        gen.model = "gemini-2.5-flash-image"
+        gen.generate_image = AsyncMock(return_value=(b"png", ""))
+        cog.gemini_generation_client = gen
+        cog.gemini_generation_clients = {"gemini": gen}
+        interaction = AsyncMock(spec=discord.Interaction)
+        interaction.user.id = 1
+        interaction.user.mention = "<@1>"
+        interaction.user.display_name = "U"
+        interaction.response.is_done.return_value = True
+        interaction.followup.send = AsyncMock()
+
+        await cog._image_handler(interaction, prompt="logo", model="gemini", already_responded=True)
+
+        kwargs = interaction.followup.send.call_args.kwargs
+        content = kwargs.get("content") or interaction.followup.send.call_args.args[0]
+        assert "\n-# image saving currently disabled" in content
+        assert "Warning" not in content and "PermissionError" not in content
+        assert kwargs.get("file") is not None or kwargs.get("files")
+        warn = mock_logger.warning.call_args
+        assert "Failed to save image" in warn.args[0] and warn.kwargs["exc_info"] is True

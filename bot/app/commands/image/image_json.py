@@ -17,6 +17,7 @@ from bot.api.google.image_edit_client import GeminiImageEditClient
 from bot.api.google.interactions_image import NANO_BANANA_3, is_nano_banana_3
 from bot.api.os.file_service import FileService
 from bot.app.utils.logger import get_logger
+from bot.app.commands.image.image import IMAGE_SAVE_DISABLED_NOTE
 from bot.app.task_queue import get_task_queue
 from bot.config import IMAGE_GENERATION_ENABLED, IMAGE_GENERATION_DISABLED_FOR_USERS
 import uuid
@@ -196,10 +197,8 @@ class ImageJsonCog(commands.Cog):
             # Positive confirmation of saving can be part of the message if desired.
             # For example: save_status_message = f"\nImage saved as `{filepath}`."
         except Exception as e:
-            # This 'e' will be the PermissionError from the traceback in your case.
-            logger.error(f"Failed to save image to {filepath}: {e}", exc_info=True) # Log with traceback
-            error_type = type(e).__name__
-            save_status_message = f"\n\n**Warning:** Failed to save image to disk ({error_type}: {e}). The image is still attached to this message."
+            logger.warning(f"Failed to save image to {filepath} ({type(e).__name__}): {e}", exc_info=True)
+            save_status_message = IMAGE_SAVE_DISABLED_NOTE
 
         # Build message with parameters used
         params_used = []
