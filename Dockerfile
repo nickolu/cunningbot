@@ -22,17 +22,20 @@ RUN pip install --no-cache-dir -r requirements.txt
 # Copy code and give ownership in one shot
 COPY --chown=appuser:appuser . .
 
-# Ensure app_state.json, logs and generated_images directories exist with proper permissions
+# Ensure app_state.json, logs, generated_images and edited_images directories exist with proper permissions
 RUN mkdir -p /app/bot/app && \
     mkdir -p /app/logs && \
     mkdir -p /app/generated_images && \
+    mkdir -p /app/edited_images && \
     touch /app/bot/app/app_state.json && \
     chown -R appuser:appuser /app/bot/app && \
     chown -R appuser:appuser /app/logs && \
     chown -R appuser:appuser /app/generated_images && \
+    chown -R appuser:appuser /app/edited_images && \
     chmod 644 /app/bot/app/app_state.json && \
     chmod 755 /app/logs && \
-    chmod 755 /app/generated_images
+    chmod 755 /app/generated_images && \
+    chmod 755 /app/edited_images
 
 USER appuser
 

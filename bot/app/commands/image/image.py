@@ -24,6 +24,8 @@ from io import BytesIO
 
 logger = get_logger()
 
+IMAGE_SAVE_DISABLED_NOTE = "\n-# image saving currently disabled"
+
 class ImageEditModal(discord.ui.Modal, title="Edit Images with AI"):
     """Modal for collecting prompt and size for multi-image editing"""
 
@@ -304,10 +306,8 @@ class ImageCog(commands.Cog):
                 # Positive confirmation of saving can be part of the message if desired.
                 # For example: save_status_message = f"\nImage saved as `{filepath}`."
             except Exception as e:
-                # This 'e' will be the PermissionError from the traceback in your case.
-                logger.error(f"Failed to save image to {filepath}: {e}", exc_info=True) # Log with traceback
-                error_type = type(e).__name__
-                save_status_message = f"\n\n**Warning:** Failed to save image to disk ({error_type}: {e}). The image is still attached to this message."
+                logger.warning(f"Failed to save image to {filepath} ({type(e).__name__}): {e}", exc_info=True)
+                save_status_message = IMAGE_SAVE_DISABLED_NOTE
 
             # Build message with parameters used
             params_used = []
@@ -563,9 +563,8 @@ class ImageCog(commands.Cog):
                 FileService.write_bytes(filepath, final_image_bytes)
                 logger.info(f"Multi-image edited and saved: {filepath}")
             except Exception as e:
-                logger.error(f"Failed to save image to {filepath}: {e}", exc_info=True)
-                error_type = type(e).__name__
-                save_status_message = f"\n\n**Warning:** Failed to save image to disk ({error_type}: {e}). The image is still attached to this message."
+                logger.warning(f"Failed to save image to {filepath} ({type(e).__name__}): {e}", exc_info=True)
+                save_status_message = IMAGE_SAVE_DISABLED_NOTE
 
             # Build result message
             success_count = len(image_bytes_list)
